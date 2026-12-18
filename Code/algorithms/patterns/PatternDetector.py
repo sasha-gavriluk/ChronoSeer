@@ -264,10 +264,9 @@ class PatternDetector:
     # Оркестратор
     #------------------------------
 
-    
-    def process_data(self):
-        "Головний оркестратор для виклику методів патернів"
-        pattern_methods = {
+    def _get_pattern_methods(self) -> dict:
+        "Словник доступних свічкових патернів: {назва в параметрах: метод класу}"
+        return {
             'Hammer': self.detect_hammer,
             'Inverted_Hammer': self.detect_inverted_hammer,
             'Shooting_Star': self.detect_shooting_star,
@@ -281,16 +280,126 @@ class PatternDetector:
             'Hanging_Man': self.detect_hanging_man,
         }
 
-        if self.pattern_params:
-            for pattern in self.pattern_params:
-                name = pattern if isinstance(pattern, str) else pattern.get('name')
-                params = {} if isinstance(pattern, str) else (pattern.get('parameters') or {})
-                if name in pattern_methods:
-                    pattern_methods[name](**params)
-                else:
-                    print(f"Патерн '{name}' не підтримується.")
-        else:
-            for method in pattern_methods.values():
-                method()
+    def process_data(self, pattern_params=None) -> dict:
+        """
+        Обчислює лише ті свічкові патерни, які явно передані в параметрах, із захистом кожного пункту.
 
-        return self.processed_data
+        Формат елементів у списку pattern_params:
+          - {'name': 'Piercing_Pattern', 'parameters': {'require_gap': True}}
+          - або коротко рядком: 'Hammer' (параметри за замовчуванням)
+          - або 'all' / ['all'] — порахувати всі доступні патерни за замовчуванням
+
+        :return: {
+            'data': self.processed_data,
+            'added_columns': [назви порахованих колонок],
+            'succeeded': кількість успішно виконаних пунктів,
+            'facts': [...],
+            'error': [{'pattern': назва, 'message': причина}, ...]
+        }
+        """
+        pattern_methods = self._get_pattern_methods()
+        items = pattern_params if pattern_params is not None else self.pattern_params
+
+        facts = []
+        errors = []
+        added_columns = []
+        succeeded = 0
+
+        if items == 'all' or items == ['all']:
+            items = [{'name': name, 'parameters': {}} for name in pattern_methods]
+
+        if not items:
+            errors.append({
+                'pattern': None,
+                'message': 'не передано список патернів для розрахунку',
+            })
+            return {
+                'data': self.processed_data,
+                'added_columns': added_columns,
+                'succeeded': succeeded,
+                'facts': facts,
+                'error': errors,
+            }
+
+        if not isinstance(items, (list, tuple)):
+            errors.append({
+                'pattern': None,
+                'message': 'параметр patterns має бути списком',
+            })
+            return {
+                'data': self.processed_data,
+                'added_columns': added_columns,
+                'succeeded': succeeded,
+                'facts': facts,
+                'error': errors,
+            }
+
+        for item in items:
+            if isinstance(item, str):
+                name, params = item, {}
+            elif isinstance(item, dict):
+                name = item.get('name')
+                params = item.get('parameters') if item.get('parameters') is not None else {}
+            else:
+                errors.append({
+                    'pattern': str(item),
+                    'message': 'елемент списку має бути словником або рядком',
+                })
+                continue
+
+            if not name or name not in pattern_methods:
+                errors.append({
+                    'pattern': name,
+                    'message': f"патерн '{name}' не підтримується",
+                })
+                continue
+
+            if not isinstance(params, dict):
+                errors.append({
+                    'pattern': name,
+                    'message': 'поле parameters має бути словником',
+                })
+                continue
+
+            cols_before = {c: self.processed_data[c].copy() for c in self.processed_data.columns}
+            try:
+                pattern_methods[name](**params)
+                succeeded += 1
+                for col in self.processed_data.columns:
+                    if (col not in cols_before or not self.processed_data[col].equals(cols_before[col])) and col not in added_columns:
+                        added_columns.append(col)
+            except KeyError as e:
+                self._rollback_columns(cols_before)
+                missing_col = e.args[0] if e.args else str(e)
+                errors.append({
+                    'pattern': name,
+                    'message': f'немає колонки {missing_col}',
+                })
+            except TypeError as e:
+                self._rollback_columns(cols_before)
+                errors.append({
+                    'pattern': name,
+                    'message': f'невірні параметри: {e}',
+                })
+            except Exception as e:
+                self._rollback_columns(cols_before)
+                errors.append({
+                    'pattern': name,
+                    'message': str(e),
+                })
+
+        return {
+            'data': self.processed_data,
+            'added_columns': added_columns,
+            'succeeded': succeeded,
+            'facts': facts,
+            'error': errors,
+        }
+
+    def _rollback_columns(self, cols_before: dict):
+        "Відкочує частково записані колонки, якщо метод упав посеред розрахунку"
+        for col in list(self.processed_data.columns):
+            if col not in cols_before:
+                self.processed_data.drop(columns=[col], inplace=True)
+            else:
+                self.processed_data[col] = cols_before[col]

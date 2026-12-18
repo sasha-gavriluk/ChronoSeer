@@ -390,10 +390,9 @@ class IndicatorProcessor:
     # Оркестратор
     #------------------------------
 
-    
-    def process_data(self):
-        "Метод-оркестратор для виклику всіх вказаних індикаторів з параметрами"
-        indicator_methods = {
+    def _get_indicator_methods(self) -> dict:
+        "Словник доступних індикаторів: {назва в параметрах: метод класу}"
+        return {
             'SMA': self.add_sma,
             'EMA': self.add_ema,
             'SMA_Cross': self.add_sma_cross,
@@ -412,16 +411,126 @@ class IndicatorProcessor:
             'WCE': self.add_wce,
         }
 
-        if self.indicators_params:
-            for indicator in self.indicators_params:
-                name = indicator.get('name')
-                params = indicator.get('parameters', {})
-                if name in indicator_methods:
-                    indicator_methods[name](**params)
-                else:
-                    print(f"Індикатор '{name}' не підтримується.")
-        else:
-            for method in indicator_methods.values():
-                method()
+    def process_data(self, indicators_params=None) -> dict:
+        """
+        Обчислює лише ті індикатори, які явно передані в параметрах, із захистом кожного пункту.
 
-        return self.processed_data
+        Формат елементів у списку indicators_params:
+          - {'name': 'RSI', 'parameters': {'period': 14}}
+          - або коротко рядком: 'RSI' (параметри за замовчуванням)
+          - або 'all' / ['all'] — порахувати всі доступні індикатори за замовчуванням
+
+        :return: {
+            'data': self.processed_data,
+            'added_columns': [назви порахованих колонок],
+            'succeeded': кількість успішно виконаних пунктів,
+            'facts': [...],
+            'error': [{'indicator': назва, 'message': причина}, ...]
+        }
+        """
+        indicator_methods = self._get_indicator_methods()
+        items = indicators_params if indicators_params is not None else self.indicators_params
+
+        facts = []
+        errors = []
+        added_columns = []
+        succeeded = 0
+
+        if items == 'all' or items == ['all']:
+            items = [{'name': name, 'parameters': {}} for name in indicator_methods]
+
+        if not items:
+            errors.append({
+                'indicator': None,
+                'message': 'не передано список індикаторів для розрахунку',
+            })
+            return {
+                'data': self.processed_data,
+                'added_columns': added_columns,
+                'succeeded': succeeded,
+                'facts': facts,
+                'error': errors,
+            }
+
+        if not isinstance(items, (list, tuple)):
+            errors.append({
+                'indicator': None,
+                'message': 'параметр indicators має бути списком',
+            })
+            return {
+                'data': self.processed_data,
+                'added_columns': added_columns,
+                'succeeded': succeeded,
+                'facts': facts,
+                'error': errors,
+            }
+
+        for item in items:
+            if isinstance(item, str):
+                name, params = item, {}
+            elif isinstance(item, dict):
+                name = item.get('name')
+                params = item.get('parameters') if item.get('parameters') is not None else {}
+            else:
+                errors.append({
+                    'indicator': str(item),
+                    'message': 'елемент списку має бути словником або рядком',
+                })
+                continue
+
+            if not name or name not in indicator_methods:
+                errors.append({
+                    'indicator': name,
+                    'message': f"індикатор '{name}' не підтримується",
+                })
+                continue
+
+            if not isinstance(params, dict):
+                errors.append({
+                    'indicator': name,
+                    'message': 'поле parameters має бути словником',
+                })
+                continue
+
+            cols_before = {c: self.processed_data[c].copy() for c in self.processed_data.columns}
+            try:
+                indicator_methods[name](**params)
+                succeeded += 1
+                for col in self.processed_data.columns:
+                    if (col not in cols_before or not self.processed_data[col].equals(cols_before[col])) and col not in added_columns:
+                        added_columns.append(col)
+            except KeyError as e:
+                self._rollback_columns(cols_before)
+                missing_col = e.args[0] if e.args else str(e)
+                errors.append({
+                    'indicator': name,
+                    'message': f'немає колонки {missing_col}',
+                })
+            except TypeError as e:
+                self._rollback_columns(cols_before)
+                errors.append({
+                    'indicator': name,
+                    'message': f'невірні параметри: {e}',
+                })
+            except Exception as e:
+                self._rollback_columns(cols_before)
+                errors.append({
+                    'indicator': name,
+                    'message': str(e),
+                })
+
+        return {
+            'data': self.processed_data,
+            'added_columns': added_columns,
+            'succeeded': succeeded,
+            'facts': facts,
+            'error': errors,
+        }
+
+    def _rollback_columns(self, cols_before: dict):
+        "Відкочує частково записані колонки, якщо метод упав посеред розрахунку"
+        for col in list(self.processed_data.columns):
+            if col not in cols_before:
+                self.processed_data.drop(columns=[col], inplace=True)
+            else:
+                self.processed_data[col] = cols_before[col]

@@ -687,10 +687,9 @@ class AlgorithmProcessor:
     # Оркестратор
     #------------------------------
 
-    
-    def process_data(self):
-        "Головний метод обробки даних (виклик алгоритмів)"
-        algo_methods = {
+    def _get_algo_methods(self) -> dict:
+        "Словник доступних алгоритмів SMC / структури / WCE / NGram: {назва в параметрах: метод класу}"
+        return {
             'Levels': self.calculate_levels,
             'Market_Structure': self.detect_market_structure,
             'BOS_CHoCH': self.detect_bos_choch,
@@ -699,80 +698,129 @@ class AlgorithmProcessor:
             'Fair_Value_Gaps': self.detect_fair_value_gaps,
             'WCE_Anomaly': self.add_wce_anomaly,
             'WCE_Trend_Exhaustion': self.add_wce_trend_exhaustion,
+            'NGram_Predictions': self.add_ngram_predictions,
         }
 
-        if self.algorithm_params:
-            for name in self.algorithm_params:
-                key = name if isinstance(name, str) else name.get("name")
-                if key in algo_methods:
-                    algo_methods[key]()
-                else:
-                    print(f"Алгоритмічна функція '{key}' не підтримується.")
-        else:
-            for method in algo_methods.values():
-                method()
+    def process_data(self, algorithm_params=None) -> dict:
+        """
+        Обчислює лише ті алгоритми, які явно передані в параметрах, із захистом кожного пункту.
 
-        return self.processed_data
+        Формат елементів у списку algorithm_params:
+          - {'name': 'Order_Blocks', 'parameters': {'max_lifetime': 30}}
+          - або коротко рядком: 'Market_Structure' (параметри за замовчуванням)
+          - або 'all' / ['all'] — порахувати всі базові алгоритми за замовчуванням (окрім NGram_Predictions, що потребує train_data)
 
+        :return: {
+            'data': self.processed_data,
+            'added_columns': [назви порахованих колонок],
+            'succeeded': кількість успішно виконаних пунктів,
+            'facts': [...],
+            'error': [{'algorithm': назва, 'message': причина}, ...]
+        }
+        """
+        algo_methods = self._get_algo_methods()
+        items = algorithm_params if algorithm_params is not None else self.algorithm_params
 
-# ==========================================================================================
-# ЖУРНАЛ ЗМІН, ВНЕСЕНИХ АСИСТЕНТОМ (31.08.2026)
-# ==========================================================================================
-#
-# ЗМІНА — відбір значущих рівнів не працював НІКОЛИ, на будь-яких даних.
-#
-# БУЛО (оригінал):
-#     def _cluster_levels(self, levels, tolerance):
-#         ...
-#         clustered_level = close_levels.mean()
-#         clustered_levels.append(clustered_level)
-#         ...
-#         return pd.Series(clustered_levels)
-#
-#     def _find_significant_levels(self, resistance_clusters, support_clusters, methods_count):
-#         resistance_levels = resistance_clusters.value_counts()
-#         significant_resistances = resistance_levels[resistance_levels >= methods_count].index
-#
-# СТАЛО: _cluster_levels уміє повертати РОЗМІР кожного кластера (return_counts=True),
-#        _combine_levels передає ці розміри далі, а _find_significant_levels відбирає
-#        рівні за розміром кластера, а не за повторами значень.
-#
-# ЧОМУ (причина помилки):
-# _cluster_levels зводить кожну групу близьких рівнів в ОДНЕ усереднене число. Отже
-# кожне значення в результаті унікальне. А _find_significant_levels рахувало повтори
-# однакових значень через value_counts() і лишало ті, що трапились >= methods_count разів.
-# Унікальне значення не може трапитись двічі, тож умова не виконувалась ніколи.
-#
-# Заміряно на SOLUSDT (6000 свічок) ДО правки:
-#     сирих рівнів опору (піки + фрактали): 3585
-#     кластерів після злиття:                426
-#     максимальна кількість повторів:          1
-#     кластерів із лічильником >= 2:           0   <- фільтр не пропускав нічого
-# Наслідок: significant_resistances і significant_supports завжди порожні, звідси
-# Near_Resistance = Near_Support = False у 100% рядків, а Nearest_Resistance_Price і
-# Nearest_Support_Price заповнені на 0.0% рядків. Це тривало непомітно, бо симптом
-# виглядав як «фіча слабка», а не як помилка.
-#
-# ПІСЛЯ правки на тих самих даних: 669 значущих опорів, 661 підтримка.
-#
-# УВАГА, ЩО ЛИШИЛОСЬ НЕВИРІШЕНИМ (свідомо не чіпав — це рішення з теханалізу, не з коду):
-# Допуск злиття кластерів дорівнює допуску «біля рівня» — обидва 0.0005, тобто 0.05%.
-# Через це кожен кластер стає власним околом, рівнів виходять сотні, і ціна майже
-# завжди біля якогось. Тобто Near_Resistance тепер істинний у 98.9% рядків — фіча
-# з «завжди нуль» стала «завжди одиниця», і користі так само немає.
-#
-# Заміряно, як це залежить від допуску злиття (мін. методів = 2):
-#     допуск 0.05%  ->  387 рівнів  ->  ціна біля рівня у 91.8% свічок  (зараз)
-#     допуск 0.20%  ->  153 рівні   ->  45.4%
-#     допуск 0.50%  ->   76 рівнів  ->  20.0%
-#     допуск 1.00%  ->   42 рівні   ->   9.0%
-# Розумним виглядає допуск злиття 0.5% при незмінному допуску «біля рівня» 0.05%,
-# але вибір за господарем: це питання про те, що вважати ОДНИМ І ТИМ САМИМ рівнем.
-#
-# ПЕРЕНАВЧАННЯ ПІСЛЯ ЦІЄЇ ПРАВКИ НЕ ПРОВОДИЛОСЬ. Датасети, зібрані до 31.08.2026,
-# містять стару (порожню) версію Near_* і Nearest_*_Price. Щоб зміна дійшла до
-# мережі, датасет треба перезібрати.
-#
-# Оригінали перед правкою: scratchpad/AlgorithmProcessor.py.bak,
-# scratchpad/BacktestAlgorithmProcessor.py.bak
-# ==========================================================================================
+        facts = []
+        errors = []
+        added_columns = []
+        succeeded = 0
+
+        if items == 'all' or items == ['all']:
+            items = [{'name': name, 'parameters': {}} for name in algo_methods if name != 'NGram_Predictions']
+
+        if not items:
+            errors.append({
+                'algorithm': None,
+                'message': 'не передано список алгоритмів для розрахунку',
+            })
+            return {
+                'data': self.processed_data,
+                'added_columns': added_columns,
+                'succeeded': succeeded,
+                'facts': facts,
+                'error': errors,
+            }
+
+        if not isinstance(items, (list, tuple)):
+            errors.append({
+                'algorithm': None,
+                'message': 'параметр smc має бути списком',
+            })
+            return {
+                'data': self.processed_data,
+                'added_columns': added_columns,
+                'succeeded': succeeded,
+                'facts': facts,
+                'error': errors,
+            }
+
+        for item in items:
+            if isinstance(item, str):
+                name, params = item, {}
+            elif isinstance(item, dict):
+                name = item.get('name')
+                params = item.get('parameters') if item.get('parameters') is not None else {}
+            else:
+                errors.append({
+                    'algorithm': str(item),
+                    'message': 'елемент списку має бути словником або рядком',
+                })
+                continue
+
+            if not name or name not in algo_methods:
+                errors.append({
+                    'algorithm': name,
+                    'message': f"алгоритм '{name}' не підтримується",
+                })
+                continue
+
+            if not isinstance(params, dict):
+                errors.append({
+                    'algorithm': name,
+                    'message': 'поле parameters має бути словником',
+                })
+                continue
+
+            cols_before = {c: self.processed_data[c].copy() for c in self.processed_data.columns}
+            try:
+                algo_methods[name](**params)
+                succeeded += 1
+                for col in self.processed_data.columns:
+                    if (col not in cols_before or not self.processed_data[col].equals(cols_before[col])) and col not in added_columns:
+                        added_columns.append(col)
+            except KeyError as e:
+                self._rollback_columns(cols_before)
+                missing_col = e.args[0] if e.args else str(e)
+                errors.append({
+                    'algorithm': name,
+                    'message': f'немає колонки {missing_col}',
+                })
+            except TypeError as e:
+                self._rollback_columns(cols_before)
+                errors.append({
+                    'algorithm': name,
+                    'message': f'невірні параметри: {e}',
+                })
+            except Exception as e:
+                self._rollback_columns(cols_before)
+                errors.append({
+                    'algorithm': name,
+                    'message': str(e),
+                })
+
+        return {
+            'data': self.processed_data,
+            'added_columns': added_columns,
+            'succeeded': succeeded,
+            'facts': facts,
+            'error': errors,
+        }
+
+    def _rollback_columns(self, cols_before: dict):
+        "Відкочує частково записані колонки, якщо метод упав посеред розрахунку"
+        for col in list(self.processed_data.columns):
+            if col not in cols_before:
+                self.processed_data.drop(columns=[col], inplace=True)
+            else:
+                self.processed_data[col] = cols_before[col]

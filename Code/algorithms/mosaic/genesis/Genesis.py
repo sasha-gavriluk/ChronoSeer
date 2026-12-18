@@ -6,11 +6,11 @@ import pandas as pd
 from scipy.stats import norm
 
 from algorithms.mosaic.Formula import Formula
-from algorithms.mosaic.Pieces import Pieces, crypto_symbols
-from algorithms.mosaic.Archive import Archive
 from algorithms.mosaic import Tools
+from algorithms.mosaic.genesis.Pieces import Pieces, crypto_symbols
+from algorithms.mosaic.genesis.Archive import Archive
 from algorithms.mosaic.genesis.Catalog import Catalog
-from algorithms.mosaic.Sieve import Sieve
+from algorithms.mosaic.genesis.Sieve import Sieve
 from data.DataBaseManager import DataBaseManager
 from core.Logger import get_logger
 
@@ -473,6 +473,106 @@ class Genesis:
                 self.archive.update(int(p['id']), **values)
         log.info('Архів %s %s: %s', self.pieces.scope, self.timeframe, summary)
         return summary
+
+    #------------------------------
+    # Оркестратор фабрики («оновлення мозку»)
+    #------------------------------
+
+    VALID_MODES = ('run', 'tools', 'revive')
+
+    @classmethod
+    def process_data(
+        cls,
+        symbols=None,
+        timeframe: str = None,
+        mode=None,
+        signals: list = None,
+        db_manager: DataBaseManager = None,
+    ) -> dict:
+        """
+        Єдиний програмний вхід до фабрики Мозаїки для «днів оновлення мозку».
+
+        :param symbols: 'ALL', назва одного активу ('BTCUSDT') або список активів
+        :param timeframe: таймфрейм ('15m', '1h', '4h', '1d')
+        :param mode: 'run' | 'tools' | 'revive' або список режимів по черзі (напр. ['revive', 'run'])
+        :param signals: власний список сигналів для режиму 'tools' (None — Tools.SIGNALS)
+        :param db_manager: менеджер БД (None — основна база за замовчуванням)
+        :return: {'summaries': {...}, 'succeeded': int, 'facts': [...], 'error': [...]}
+        """
+        facts = []
+        errors = []
+        summaries = {}
+        succeeded = 0
+
+        if not isinstance(timeframe, str) or not timeframe.strip():
+            return {
+                'summaries': summaries,
+                'succeeded': 0,
+                'facts': facts,
+                'error': [{'genesis': 'timeframe', 'message': 'не вказано timeframe для фабрики Мозаїки'}],
+            }
+
+        if mode is None:
+            return {
+                'summaries': summaries,
+                'succeeded': 0,
+                'facts': facts,
+                'error': [{'genesis': 'mode', 'message': "не вказано режим фабрики (mode: 'run', 'tools' або 'revive')"}],
+            }
+
+        modes = [mode] if isinstance(mode, str) else list(mode) if isinstance(mode, (list, tuple)) else None
+        if not modes:
+            return {
+                'summaries': summaries,
+                'succeeded': 0,
+                'facts': facts,
+                'error': [{'genesis': 'mode', 'message': 'mode має бути непорожнім рядком або списком режимів'}],
+            }
+
+        db = db_manager or DataBaseManager(use_default=True)
+        resolved_symbols = symbols if symbols is not None else 'ALL'
+        if resolved_symbols == 'ALL' or resolved_symbols == ['ALL']:
+            resolved_symbols = crypto_symbols(timeframe, db_manager=db)
+            if not resolved_symbols:
+                return {
+                    'summaries': summaries,
+                    'succeeded': 0,
+                    'facts': facts,
+                    'error': [{'genesis': 'symbols', 'message': f'у базі не знайдено таблиць активів для ТФ {timeframe}'}],
+                }
+
+        for current_mode in modes:
+            if current_mode not in cls.VALID_MODES:
+                errors.append({
+                    'genesis': str(current_mode),
+                    'message': f"невідомий режим фабрики '{current_mode}' (допустимі: {', '.join(cls.VALID_MODES)})",
+                })
+                continue
+
+            try:
+                engine = cls(resolved_symbols, timeframe, db_manager=db)
+                if current_mode == 'run':
+                    summary = engine.run()
+                elif current_mode == 'tools':
+                    summary = engine.tools(signals=signals)
+                else:
+                    summary = engine.revive()
+
+                summaries[current_mode] = summary
+                facts.append({'mode': current_mode, **summary})
+                succeeded += 1
+            except Exception as e:
+                errors.append({
+                    'genesis': current_mode,
+                    'message': f'{type(e).__name__}: {e}',
+                })
+
+        return {
+            'summaries': summaries,
+            'succeeded': succeeded,
+            'facts': facts,
+            'error': errors,
+        }
 
 
 if __name__ == '__main__':
