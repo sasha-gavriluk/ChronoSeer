@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Віртуальне середовище
+venv/
+.venv/
+
+# Секрети та локальні дані
+.env
+*.duckdb
+*.duckdb.wal
+*.duckdb.backup
+*.log
+logs/
+
+# Редактори та службові файли
+.vscode/
+.idea/
+.DS_Store
