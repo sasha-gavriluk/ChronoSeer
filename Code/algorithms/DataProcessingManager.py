@@ -134,7 +134,10 @@ class DataProcessingManager:
         elif "passports" in package.params or "formulas" in package.params:
             mosaic_params = package.params
         elif "passports" in package.payload:
-            mosaic_params = {"passports": package.payload["passports"]}
+            mosaic_params = {
+                "passports": package.payload["passports"],
+                **{k: package.params[k] for k in ("kind", "measure", "include_universal") if k in package.params},
+            }
         else:
             mosaic_params = None
 
